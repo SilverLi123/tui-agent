@@ -11,7 +11,11 @@ requires-python = ">=3.10"
 dependencies = [
     "httpx>=0.27.0",
     "python-dotenv>=1.0.0",
+    "rich>=13.7.0",
 ]
+
+[project.scripts]
+tui-agent = "tui_agent.tui:main"
 
 [project.optional-dependencies]
 dev = [
