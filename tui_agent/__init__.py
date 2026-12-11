@@ -7,7 +7,10 @@ from tui_agent.llm import (
     LLMClient,
     LLMError,
     LLMModelNotFoundError,
+    LLMResponse,
+    LLMResponseError,
     LLMTimeoutError,
+    ToolCall,
 )
 from tui_agent.tui import ChatTUI
 
@@ -21,7 +24,10 @@ __all__ = [
     "LLMClient",
     "LLMError",
     "LLMModelNotFoundError",
+    "LLMResponse",
+    "LLMResponseError",
     "LLMTimeoutError",
+    "ToolCall",
     "load_config",
     "mask_api_key",
 ]

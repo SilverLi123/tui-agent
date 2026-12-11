@@ -12,7 +12,10 @@ from tui_agent.llm import (
     LLMClient,
     LLMError,
     LLMModelNotFoundError,
+    LLMResponse,
+    LLMResponseError,
     LLMTimeoutError,
+    ToolCall,
 )
 
 
@@ -254,3 +257,376 @@ def test_client_repr_masks_api_key() -> None:
     assert secret not in repr(client)
     assert secret not in str(client)
     assert "sk-***3210" in repr(client)
+
+
+def _sample_tools() -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read a file inside the workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+            },
+        }
+    ]
+
+
+def test_complete_returns_structured_text_response() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": "Plain text answer."},
+                        "finish_reason": "stop",
+                    }
+                ]
+            },
+        )
+
+    client = _make_mock_client(handler)
+    response = client.complete([{"role": "user", "content": "Hi"}])
+
+    assert response == LLMResponse(
+        content="Plain text answer.",
+        tool_calls=(),
+        finish_reason="stop",
+    )
+    assert response.has_tool_calls is False
+    assert "tools" not in captured["body"]
+
+
+def test_complete_sends_tools_and_parses_single_tool_call_with_null_content() -> None:
+    captured: dict[str, Any] = {}
+    tools = _sample_tools()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call_001",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "read_file",
+                                        "arguments": '{"path": "README.md"}',
+                                    },
+                                }
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            },
+        )
+
+    client = _make_mock_client(handler)
+    response = client.complete(
+        [{"role": "user", "content": "Read README.md"}],
+        tools=tools,
+    )
+
+    assert captured["body"]["tools"] == tools
+    assert response.content is None
+    assert response.finish_reason == "tool_calls"
+    assert response.has_tool_calls is True
+    assert response.tool_calls == (
+        ToolCall(id="call_001", name="read_file", arguments={"path": "README.md"}),
+    )
+
+
+def test_complete_parses_multiple_tool_calls_with_optional_content() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "Let me inspect both files.",
+                            "tool_calls": [
+                                {
+                                    "id": "call_a",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "read_file",
+                                        "arguments": '{"path": "a.py"}',
+                                    },
+                                },
+                                {
+                                    "id": "call_b",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "list_files",
+                                        "arguments": "{}",
+                                    },
+                                },
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            },
+        )
+
+    client = _make_mock_client(handler)
+    response = client.complete(
+        [{"role": "user", "content": "Inspect workspace"}],
+        tools=_sample_tools(),
+    )
+
+    assert response.content == "Let me inspect both files."
+    assert response.has_tool_calls is True
+    assert response.tool_calls == (
+        ToolCall(id="call_a", name="read_file", arguments={"path": "a.py"}),
+        ToolCall(id="call_b", name="list_files", arguments={}),
+    )
+
+
+def test_complete_omits_empty_tools_list_from_payload() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": "No tools used."},
+                        "finish_reason": "stop",
+                    }
+                ]
+            },
+        )
+
+    client = _make_mock_client(handler)
+    response = client.complete([{"role": "user", "content": "Hello"}], tools=[])
+
+    assert response.content == "No tools used."
+    assert "tools" not in captured["body"]
+
+
+def test_complete_accepts_tool_protocol_messages() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": "Done."},
+                        "finish_reason": "stop",
+                    }
+                ]
+            },
+        )
+
+    messages = [
+        {"role": "user", "content": "Read README.md"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_001",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": '{"path": "README.md"}'},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_001",
+            "name": "read_file",
+            "content": "# TUI Agent",
+        },
+    ]
+    client = _make_mock_client(handler)
+    response = client.complete(messages)
+
+    assert response.content == "Done."
+    assert captured["body"]["messages"] == messages
+
+
+@pytest.mark.parametrize(
+    "bad_arguments",
+    [
+        "{not valid json",
+        "",
+        "[1, 2, 3]",
+        "123",
+        '"just a string"',
+        "null",
+    ],
+)
+def test_complete_rejects_invalid_tool_call_arguments_json(bad_arguments: str) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call_bad",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "read_file",
+                                        "arguments": bad_arguments,
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+        )
+
+    client = _make_mock_client(handler)
+
+    with pytest.raises(LLMResponseError, match="read_file"):
+        client.complete([{"role": "user", "content": "Read file"}])
+
+
+@pytest.mark.parametrize(
+    "bad_message",
+    [
+        {"role": "assistant", "content": None, "tool_calls": []},
+        {"role": "assistant", "content": None, "tool_calls": "not-a-list"},
+        {"role": "assistant", "content": None, "tool_calls": ["not-an-object"]},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "other",
+                    "function": {"name": "read_file", "arguments": "{}"},
+                }
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "call_1", "type": "function"}],
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"arguments": "{}"}}
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "read_file"}}
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": {"path": "a.py"}},
+                }
+            ],
+        },
+    ],
+)
+def test_complete_rejects_malformed_tool_calls(bad_message: dict[str, Any]) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": bad_message}]})
+
+    client = _make_mock_client(handler)
+
+    with pytest.raises(LLMResponseError):
+        client.complete([{"role": "user", "content": "Hello"}])
+
+
+@pytest.mark.parametrize(
+    "bad_tools",
+    [
+        "not-a-list",
+        ["not-a-dict"],
+        [{"type": "other", "function": {"name": "read_file"}}],
+        [{"type": "function"}],
+        [{"type": "function", "function": {"name": "   "}}],
+    ],
+)
+def test_complete_invalid_tools_raises_value_error_before_network(bad_tools: Any) -> None:
+    called = False
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called = True
+        return httpx.Response(200, json={})
+
+    client = _make_mock_client(handler)
+
+    with pytest.raises(ValueError):
+        client.complete([{"role": "user", "content": "Hello"}], tools=bad_tools)
+
+    assert called is False
+
+
+def test_chat_raises_response_error_when_model_returns_only_tool_calls() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {"name": "read_file", "arguments": "{}"},
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+        )
+
+    client = _make_mock_client(handler)
+
+    with pytest.raises(LLMResponseError):
+        client.chat([{"role": "user", "content": "Hello"}])
