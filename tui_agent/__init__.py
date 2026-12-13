@@ -18,6 +18,7 @@ from tui_agent.llm import (
     LLMTimeoutError,
     ToolCall,
 )
+from tui_agent.readonly_tools import register_readonly_tools
 from tui_agent.tools import (
     ToolDefinition,
     ToolError,
@@ -26,6 +27,7 @@ from tui_agent.tools import (
     ToolResult,
 )
 from tui_agent.tui import ChatTUI
+from tui_agent.workspace import Workspace, WorkspaceError
 
 __all__ = [
     "APIConfig",
@@ -50,6 +52,9 @@ __all__ = [
     "ToolRegistrationError",
     "ToolRegistry",
     "ToolResult",
+    "Workspace",
+    "WorkspaceError",
     "load_config",
     "mask_api_key",
+    "register_readonly_tools",
 ]
