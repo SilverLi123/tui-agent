@@ -138,3 +138,16 @@ class Workspace:
         if not resolved.is_file():
             raise WorkspaceError(f"Path is not a file: {str(user_path)!r}.")
         return resolved
+
+    def resolve_writable_file(self, user_path: str | Path) -> Path:
+        """Resolve a non-sensitive target file path inside the workspace for creation or overwrite."""
+        resolved = self.resolve_path(user_path)
+        if resolved == self._root:
+            raise WorkspaceError("Cannot write to the workspace root directory.")
+        if self.is_sensitive(resolved):
+            raise WorkspaceError(
+                f"Access denied: {self.relative_path(resolved)!r} is a protected sensitive path."
+            )
+        if resolved.exists() and resolved.is_dir():
+            raise WorkspaceError(f"Path is a directory, not a file: {str(user_path)!r}.")
+        return resolved

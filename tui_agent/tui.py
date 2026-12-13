@@ -4,7 +4,7 @@ import argparse
 from collections.abc import Callable, Sequence
 import json
 
-from rich.console import Console
+from rich.console import Console, Group
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.status import Status
@@ -19,6 +19,7 @@ from tui_agent.permissions import ApprovalRequest, PermissionManager
 from tui_agent.readonly_tools import register_readonly_tools
 from tui_agent.tools import ToolRegistry, ToolResult
 from tui_agent.workspace import Workspace, WorkspaceError
+from tui_agent.write_tools import register_write_tools
 
 COMMANDS: dict[str, str] = {
     "/help": "Show available commands.",
@@ -45,6 +46,28 @@ def _format_tool_preview(
     if len(compact) > max_chars:
         return f"{compact[: max_chars - 3]}..."
     return compact
+
+
+def _render_diff_text(preview: str) -> Text:
+    """Colorize a unified diff preview safely using Rich Text (no markup parsing)."""
+    rendered = Text()
+    lines = preview.splitlines()
+    for index, line in enumerate(lines):
+        if index > 0:
+            rendered.append("\n")
+
+        if line.startswith(("+++", "---")):
+            style = "bold"
+        elif line.startswith("@@"):
+            style = "cyan"
+        elif line.startswith("+"):
+            style = "green"
+        elif line.startswith("-"):
+            style = "red"
+        else:
+            style = ""
+        rendered.append(line, style=style)
+    return rendered
 
 
 class ChatTUI:
@@ -147,20 +170,28 @@ class ChatTUI:
         self.console.print(table)
 
     def prompt_for_approval(self, request: ApprovalRequest) -> bool:
-        """Pause spinner, display sensitive tool details, and ask user for [y/N] approval."""
-        args_text = json.dumps(request.arguments, ensure_ascii=False, indent=2)
-        lines = [
+        """Pause spinner, display sensitive tool details (and diff preview), and ask [y/N]."""
+        header_lines = [
             f"Tool: {request.tool_name}",
             f"Permission: {request.permission.value}",
         ]
         if request.reason:
-            lines.append(f"Description: {request.reason}")
-        lines.append(f"Arguments:\n{args_text}")
+            header_lines.append(f"Description: {request.reason}")
+
+        body_parts: list[Text] = []
         if request.preview:
-            lines.append(f"Preview:\n{request.preview}")
+            if "path" in request.arguments:
+                header_lines.append(f"Path: {request.arguments['path']}")
+            body_parts.append(Text("\n".join(header_lines)))
+            body_parts.append(Text("\nDiff Preview:", style="bold"))
+            body_parts.append(_render_diff_text(request.preview))
+        else:
+            args_text = json.dumps(request.arguments, ensure_ascii=False, indent=2)
+            header_lines.append(f"Arguments:\n{args_text}")
+            body_parts.append(Text("\n".join(header_lines)))
 
         panel = Panel(
-            Text("\n".join(lines)),
+            Group(*body_parts),
             title="[bold yellow]Approval Required[/bold yellow]",
             title_align="left",
             border_style="yellow",
@@ -391,6 +422,7 @@ def main(
     permission_manager = PermissionManager()
     registry = ToolRegistry(permission_manager=permission_manager)
     register_readonly_tools(registry, workspace)
+    register_write_tools(registry, workspace)
     client = LLMClient(config)
     conversation = Conversation(system_prompt=args.system)
 

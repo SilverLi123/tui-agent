@@ -35,6 +35,7 @@ from tui_agent.tools import (
 )
 from tui_agent.tui import ChatTUI
 from tui_agent.workspace import Workspace, WorkspaceError
+from tui_agent.write_tools import build_unified_diff, register_write_tools
 
 __all__ = [
     "APIConfig",
@@ -66,7 +67,9 @@ __all__ = [
     "ToolResult",
     "Workspace",
     "WorkspaceError",
+    "build_unified_diff",
     "load_config",
     "mask_api_key",
     "register_readonly_tools",
+    "register_write_tools",
 ]

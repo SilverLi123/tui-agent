@@ -38,6 +38,7 @@ class ToolDefinition:
     parameters: dict[str, Any]
     func: Callable[..., Any]
     permission: PermissionLevel = PermissionLevel.READ_ONLY
+    preview_func: Callable[..., str | None] | None = None
 
     def to_openai_tool(self) -> dict[str, Any]:
         """Export an OpenAI Chat Completions tool schema dict."""
@@ -154,6 +155,7 @@ class ToolRegistry:
         func: Callable[..., Any],
         *,
         permission: PermissionLevel = PermissionLevel.READ_ONLY,
+        preview_func: Callable[..., str | None] | None = None,
     ) -> ToolDefinition:
         """Register a Python callable with its OpenAI-compatible JSON Schema."""
         valid_name = _validate_tool_name(name)
@@ -168,6 +170,11 @@ class ToolRegistry:
         if not isinstance(permission, PermissionLevel):
             raise ToolRegistrationError(
                 f"Permission for tool {valid_name!r} must be a PermissionLevel."
+            )
+
+        if preview_func is not None and not callable(preview_func):
+            raise ToolRegistrationError(
+                f"Preview handler for tool {valid_name!r} must be callable or None."
             )
 
         if not callable(func):
@@ -188,6 +195,7 @@ class ToolRegistry:
             parameters=schema,
             func=func,
             permission=permission,
+            preview_func=preview_func,
         )
         self._tools[valid_name] = definition
         self._validators[valid_name] = Draft7Validator(schema)
@@ -262,13 +270,29 @@ class ToolRegistry:
                 error=f"Argument binding failed for tool {definition.name!r}: {exc}",
             )
 
-        # 第三道防线：参数全部合法后执行权限检查，敏感工具必须经人工审批通过才可执行
+        # 第三道防线：参数合法后先生成预览（若配置），再进行人工权限审批
+        preview_text: str | None = None
+        if definition.preview_func is not None:
+            try:
+                preview_text = definition.preview_func(*bound.args, **bound.kwargs)
+            except Exception as exc:
+                return ToolResult(
+                    tool_call_id=tool_call.id,
+                    tool_name=definition.name,
+                    success=False,
+                    error=(
+                        f"Tool {definition.name!r} preview failed "
+                        f"({type(exc).__name__}): {exc}"
+                    ),
+                )
+
         decision = self.permission_manager.check(
             ApprovalRequest(
                 tool_name=definition.name,
                 arguments=copy.deepcopy(tool_call.arguments),
                 permission=definition.permission,
                 reason=definition.description,
+                preview=preview_text,
             )
         )
         if not decision.approved:

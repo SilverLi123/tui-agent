@@ -17,6 +17,7 @@ from tui_agent.readonly_tools import register_readonly_tools
 from tui_agent.tools import ToolRegistry
 from tui_agent.tui import ChatTUI, main
 from tui_agent.workspace import Workspace
+from tui_agent.write_tools import register_write_tools
 
 
 def _make_config(
@@ -502,7 +503,7 @@ def test_main_handles_workspace_and_max_tool_rounds_args(
 
     assert exit_code == 0
     assert captured["workspace"] == tmp_path.resolve()
-    assert captured["tools"] == ["list_files", "read_file"]
+    assert captured["tools"] == ["list_files", "read_file", "write_file", "edit_file"]
     assert captured["max_tool_rounds"] == 3
 
 
@@ -586,3 +587,88 @@ def test_tui_interactive_approval_for_sensitive_tool() -> None:
     assert "Tool Result (OK)" in output
     assert "Updated second." in output
     assert executed_targets == ["second.txt"]
+
+
+def test_tui_edit_file_shows_diff_preview_and_writes_only_after_approval(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "greeting.txt"
+    target.write_text("Hello world\n", encoding="utf-8")
+
+    workspace = Workspace(tmp_path)
+    permission_manager = PermissionManager()
+    registry = ToolRegistry(permission_manager=permission_manager)
+    register_readonly_tools(registry, workspace)
+    register_write_tools(registry, workspace)
+
+    call_index = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal call_index
+        call_index += 1
+        if call_index == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call_edit_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "edit_file",
+                                            "arguments": json.dumps(
+                                                {
+                                                    "path": "greeting.txt",
+                                                    "old_text": "Hello world",
+                                                    "new_text": "Hello TUI Agent",
+                                                }
+                                            ),
+                                        },
+                                    }
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "Updated greeting.txt as requested.",
+                        }
+                    }
+                ]
+            },
+        )
+
+    console, buffer = _make_console()
+    tui = ChatTUI(
+        _make_mock_client(handler),
+        Conversation(system_prompt=None),
+        registry=registry,
+        workspace=workspace,
+        console=console,
+        input_func=_make_input_sequence(["Change greeting", "y", "/exit"]),
+    )
+    permission_manager.approval_handler = tui.prompt_for_approval
+
+    exit_code = tui.run()
+    output = buffer.getvalue()
+
+    assert exit_code == 0
+    assert "Approval Required" in output
+    assert "Diff Preview:" in output
+    assert "-Hello world" in output
+    assert "+Hello TUI Agent" in output
+    assert "Updated greeting.txt as requested." in output
+    assert target.read_text(encoding="utf-8") == "Hello TUI Agent\n"
