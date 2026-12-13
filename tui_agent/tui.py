@@ -2,6 +2,7 @@
 
 import argparse
 from collections.abc import Callable, Sequence
+import json
 
 from rich.console import Console
 from rich.markdown import Markdown
@@ -9,16 +10,38 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from tui_agent.agent import Agent, AgentError, DEFAULT_MAX_TOOL_ROUNDS
 from tui_agent.config import ConfigError, load_config
 from tui_agent.conversation import Conversation, DEFAULT_SYSTEM_PROMPT
-from tui_agent.llm import LLMClient, LLMError
+from tui_agent.llm import LLMClient, LLMError, ToolCall
+from tui_agent.readonly_tools import register_readonly_tools
+from tui_agent.tools import ToolRegistry, ToolResult
+from tui_agent.workspace import Workspace, WorkspaceError
 
 COMMANDS: dict[str, str] = {
     "/help": "Show available commands.",
+    "/tools": "List registered tools available to the agent.",
     "/clear": "Clear conversation history (keeps system prompt).",
     "/exit": "Exit the TUI chat session.",
 }
 USER_PROMPT = "[bold cyan]You >[/bold cyan] "
+TOOL_RESULT_PREVIEW_CHARS = 200
+
+
+def _format_tool_preview(
+    result: ToolResult,
+    max_chars: int = TOOL_RESULT_PREVIEW_CHARS,
+) -> str:
+    """Build a compact single-line preview of a tool result for terminal display."""
+    if result.success:
+        raw = json.dumps(result.output, ensure_ascii=False, default=str)
+    else:
+        raw = result.error or "Unknown tool error."
+
+    compact = " ".join(raw.splitlines()).strip()
+    if len(compact) > max_chars:
+        return f"{compact[: max_chars - 3]}..."
+    return compact
 
 
 class ChatTUI:
@@ -29,6 +52,9 @@ class ChatTUI:
         client: LLMClient,
         conversation: Conversation | None = None,
         *,
+        registry: ToolRegistry | None = None,
+        workspace: Workspace | None = None,
+        max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS,
         console: Console | None = None,
         input_func: Callable[[str], str] | None = None,
     ) -> None:
@@ -36,21 +62,40 @@ class ChatTUI:
         self.conversation = (
             conversation if conversation is not None else Conversation()
         )
+        self.registry = registry if registry is not None else ToolRegistry()
+        self.workspace = workspace
         self.console = console if console is not None else Console()
         # 允许在测试中注入自定义输入函数，无需依赖真实终端交互
         self._input_func = input_func if input_func is not None else self.console.input
+        self.agent = Agent(
+            self.client,
+            self.registry,
+            self.conversation,
+            max_tool_rounds=max_tool_rounds,
+            on_tool_call=self.render_tool_call,
+            on_tool_result=self.render_tool_result,
+        )
 
     def render_welcome(self) -> None:
         """Display the startup banner with active model info (never shows API key)."""
         system_status = (
             "enabled" if self.conversation.system_prompt is not None else "disabled"
         )
+        tool_names = self.registry.list_names()
+        tools_summary = ", ".join(tool_names) if tool_names else "none"
         lines = [
             f"Model: {self.client.config.model}",
             f"Base URL: {self.client.config.base_url}",
-            f"System Prompt: {system_status}",
-            "Commands: /help, /clear, /exit (or press Ctrl+D to quit)",
         ]
+        if self.workspace is not None:
+            lines.append(f"Workspace: {self.workspace.root}")
+        lines.extend(
+            [
+                f"Tools: {tools_summary}",
+                f"System Prompt: {system_status}",
+                "Commands: /help, /tools, /clear, /exit (or press Ctrl+D to quit)",
+            ]
+        )
         panel = Panel(
             Text("\n".join(lines)),
             title="[bold blue]TUI Agent[/bold blue]",
@@ -71,6 +116,55 @@ class ChatTUI:
         for command, description in COMMANDS.items():
             table.add_row(command, description)
         self.console.print(table)
+
+    def render_tools(self) -> None:
+        """Display all currently registered tools in a formatted table."""
+        names = self.registry.list_names()
+        if not names:
+            self.render_notice("No tools registered.")
+            return
+
+        table = Table(
+            title="Registered Tools",
+            show_header=True,
+            header_style="bold magenta",
+        )
+        table.add_column("Tool", style="cyan", no_wrap=True)
+        table.add_column("Description")
+        for name in names:
+            definition = self.registry.get(name)
+            if definition is not None:
+                table.add_row(definition.name, definition.description)
+        self.console.print(table)
+
+    def render_tool_call(self, tool_call: ToolCall) -> None:
+        """Render an outgoing tool invocation transparently in a cyan panel."""
+        args_text = json.dumps(tool_call.arguments, ensure_ascii=False)
+        panel = Panel(
+            Text(f"{tool_call.name}({args_text})"),
+            title="[bold cyan]Tool Call[/bold cyan]",
+            title_align="left",
+            border_style="cyan",
+        )
+        self.console.print(panel)
+
+    def render_tool_result(self, result: ToolResult) -> None:
+        """Render a concise tool execution summary (dim for OK, yellow for Error)."""
+        preview = _format_tool_preview(result)
+        if result.success:
+            title = "[bold dim]Tool Result (OK)[/bold dim]"
+            border_style = "dim"
+        else:
+            title = "[bold yellow]Tool Result (Error)[/bold yellow]"
+            border_style = "yellow"
+
+        panel = Panel(
+            Text(f"{result.tool_name}: {preview}"),
+            title=title,
+            title_align="left",
+            border_style=border_style,
+        )
+        self.console.print(panel)
 
     def render_assistant_reply(self, reply: str) -> None:
         """Render the assistant reply inside a distinct green Markdown panel."""
@@ -108,6 +202,10 @@ class ChatTUI:
             self.render_help()
             return True
 
+        if command == "/tools":
+            self.render_tools()
+            return True
+
         if command == "/clear":
             cleared_turns = self.conversation.clear()
             self.render_notice(
@@ -127,27 +225,23 @@ class ChatTUI:
         return True
 
     def handle_user_message(self, user_input: str) -> None:
-        """Send a user message with full conversation context and render the result."""
-        # 先构造包含当前输入的临时消息列表，调用成功后再写入历史，避免失败污染上下文
-        messages = self.conversation.to_messages(pending_user_input=user_input)
-
+        """Run one user turn through Agent Loop and render tool events and reply."""
         try:
             with self.console.status(
                 "[bold cyan]Thinking...[/bold cyan]",
                 spinner="dots",
             ):
-                reply = self.client.chat(messages)
+                reply = self.agent.run(user_input)
         except KeyboardInterrupt:
             self.console.print()
             self.render_notice(
                 "Request cancelled. Conversation history was not modified."
             )
             return
-        except LLMError as exc:
+        except (LLMError, AgentError) as exc:
             self.render_error(str(exc))
             return
 
-        self.conversation.add_turn(user_input, reply)
         self.render_assistant_reply(reply)
 
     def run(self) -> int:
@@ -187,12 +281,26 @@ def build_arg_parser() -> argparse.ArgumentParser:
     """Build the minimal CLI argument parser for the TUI entry point."""
     parser = argparse.ArgumentParser(
         prog="tui-agent",
-        description="Interactive terminal chat with an OpenAI-compatible LLM.",
+        description="Interactive terminal AI agent with OpenAI-compatible API.",
     )
     parser.add_argument(
         "--system",
         default=DEFAULT_SYSTEM_PROMPT,
         help="Custom system prompt. Pass an empty string to disable it.",
+    )
+    parser.add_argument(
+        "--workspace",
+        default=".",
+        help="Workspace root directory for read-only file tools. Defaults to '.'.",
+    )
+    parser.add_argument(
+        "--max-tool-rounds",
+        type=int,
+        default=DEFAULT_MAX_TOOL_ROUNDS,
+        help=(
+            f"Maximum tool-calling rounds per turn. "
+            f"Defaults to {DEFAULT_MAX_TOOL_ROUNDS}."
+        ),
     )
     return parser
 
@@ -202,7 +310,7 @@ def main(
     *,
     console: Console | None = None,
 ) -> int:
-    """CLI entry point: load configuration and launch the Rich TUI."""
+    """CLI entry point: load configuration, workspace, read-only tools, and launch TUI."""
     args = build_arg_parser().parse_args(argv)
     active_console = console if console is not None else Console()
 
@@ -218,7 +326,40 @@ def main(
         active_console.print(panel)
         return 1
 
+    try:
+        workspace = Workspace(args.workspace)
+    except WorkspaceError as exc:
+        panel = Panel(
+            Text(str(exc)),
+            title="[bold red]Workspace Error[/bold red]",
+            title_align="left",
+            border_style="red",
+        )
+        active_console.print(panel)
+        return 1
+
+    registry = ToolRegistry()
+    register_readonly_tools(registry, workspace)
     client = LLMClient(config)
     conversation = Conversation(system_prompt=args.system)
-    tui = ChatTUI(client, conversation, console=active_console)
+
+    try:
+        tui = ChatTUI(
+            client,
+            conversation,
+            registry=registry,
+            workspace=workspace,
+            max_tool_rounds=args.max_tool_rounds,
+            console=active_console,
+        )
+    except ValueError as exc:
+        panel = Panel(
+            Text(str(exc)),
+            title="[bold red]Configuration Error[/bold red]",
+            title_align="left",
+            border_style="red",
+        )
+        active_console.print(panel)
+        return 1
+
     return tui.run()

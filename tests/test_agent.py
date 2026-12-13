@@ -492,3 +492,39 @@ def test_agent_integrates_with_real_llm_client_over_mock_transport() -> None:
         "content": '{"ok": true, "result": 17}',
     }
     assert conversation.turn_count == 1
+
+
+def test_agent_invokes_tool_observation_callbacks_in_order() -> None:
+    events: list[str] = []
+    client = FakeLLMClient(
+        [
+            LLMResponse(
+                content=None,
+                tool_calls=(
+                    ToolCall(id="c1", name="add", arguments={"a": 2, "b": 5}),
+                    ToolCall(id="c2", name="missing", arguments={}),
+                ),
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(content="Done.", finish_reason="stop"),
+        ]
+    )
+    registry = _make_registry()
+    conversation = Conversation(system_prompt=None)
+    agent = Agent(
+        client,  # type: ignore[arg-type]
+        registry,
+        conversation,
+        on_tool_call=lambda tc: events.append(f"call:{tc.name}"),
+        on_tool_result=lambda res: events.append(f"result:{res.tool_name}:{res.success}"),
+    )
+
+    reply = agent.run("Test callbacks")
+
+    assert reply == "Done."
+    assert events == [
+        "call:add",
+        "result:add:True",
+        "call:missing",
+        "result:missing:False",
+    ]

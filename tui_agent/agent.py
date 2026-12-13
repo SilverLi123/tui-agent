@@ -1,11 +1,12 @@
 """Multi-round tool-calling Agent Loop coordinating LLMClient, ToolRegistry, and Conversation."""
 
+from collections.abc import Callable
 import json
 from typing import Any
 
 from tui_agent.conversation import Conversation
 from tui_agent.llm import LLMClient, LLMResponse, ToolCall
-from tui_agent.tools import ToolRegistry
+from tui_agent.tools import ToolRegistry, ToolResult
 
 DEFAULT_MAX_TOOL_ROUNDS = 5
 
@@ -52,6 +53,9 @@ class Agent:
         registry: ToolRegistry,
         conversation: Conversation,
         max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS,
+        *,
+        on_tool_call: Callable[[ToolCall], None] | None = None,
+        on_tool_result: Callable[[ToolResult], None] | None = None,
     ) -> None:
         if (
             isinstance(max_tool_rounds, bool)
@@ -64,6 +68,9 @@ class Agent:
         self.registry = registry
         self.conversation = conversation
         self.max_tool_rounds = max_tool_rounds
+        # 可选的只读观测回调，用于在终端层透明展示工具调用与结果，不耦合具体 UI
+        self._on_tool_call = on_tool_call
+        self._on_tool_result = on_tool_result
 
     def run(self, user_input: str) -> str:
         """Run one user turn through the multi-round tool-calling loop and return final text."""
@@ -95,7 +102,11 @@ class Agent:
 
             # 完整执行本轮全部 tool_calls 并将所有结果（含错误）回填后，再统一请求下一轮模型推理
             for tool_call in response.tool_calls:
+                if self._on_tool_call is not None:
+                    self._on_tool_call(tool_call)
                 result = self.registry.execute(tool_call)
+                if self._on_tool_result is not None:
+                    self._on_tool_result(result)
                 messages.append(result.to_message())
 
             tool_rounds += 1
