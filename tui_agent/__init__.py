@@ -12,6 +12,13 @@ from tui_agent.llm import (
     LLMTimeoutError,
     ToolCall,
 )
+from tui_agent.tools import (
+    ToolDefinition,
+    ToolError,
+    ToolRegistrationError,
+    ToolRegistry,
+    ToolResult,
+)
 from tui_agent.tui import ChatTUI
 
 __all__ = [
@@ -28,6 +35,11 @@ __all__ = [
     "LLMResponseError",
     "LLMTimeoutError",
     "ToolCall",
+    "ToolDefinition",
+    "ToolError",
+    "ToolRegistrationError",
+    "ToolRegistry",
+    "ToolResult",
     "load_config",
     "mask_api_key",
 ]
