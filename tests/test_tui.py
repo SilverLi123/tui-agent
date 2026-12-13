@@ -12,6 +12,7 @@ from rich.console import Console
 from tui_agent.config import APIConfig, ConfigError
 from tui_agent.conversation import Conversation
 from tui_agent.llm import LLMClient
+from tui_agent.permissions import PermissionLevel, PermissionManager
 from tui_agent.readonly_tools import register_readonly_tools
 from tui_agent.tools import ToolRegistry
 from tui_agent.tui import ChatTUI, main
@@ -503,3 +504,85 @@ def test_main_handles_workspace_and_max_tool_rounds_args(
     assert captured["workspace"] == tmp_path.resolve()
     assert captured["tools"] == ["list_files", "read_file"]
     assert captured["max_tool_rounds"] == 3
+
+
+def test_tui_interactive_approval_for_sensitive_tool() -> None:
+    executed_targets: list[str] = []
+    permission_manager = PermissionManager()
+    registry = ToolRegistry(permission_manager=permission_manager)
+    registry.register(
+        "touch_memory",
+        "Mutate an in-memory record.",
+        {
+            "type": "object",
+            "properties": {"target": {"type": "string"}},
+            "required": ["target"],
+            "additionalProperties": False,
+        },
+        func=lambda target: (executed_targets.append(target), f"updated:{target}")[1],
+        permission=PermissionLevel.SENSITIVE,
+    )
+
+    call_index = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal call_index
+        call_index += 1
+        # 第 1 轮：尝试调用敏感工具（用户拒绝）-> 模型回应已取消
+        # 第 2 轮：再次调用敏感工具（用户输入 y 批准）-> 执行成功 -> 模型回应完成
+        if call_index in (1, 3):
+            target = "first.txt" if call_index == 1 else "second.txt"
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": f"call_{call_index}",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "touch_memory",
+                                            "arguments": json.dumps({"target": target}),
+                                        },
+                                    }
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ]
+                },
+            )
+        reply = "Cancelled first." if call_index == 2 else "Updated second."
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": reply}}]},
+        )
+
+    console, buffer = _make_console()
+    tui = ChatTUI(
+        _make_mock_client(handler),
+        Conversation(system_prompt=None),
+        registry=registry,
+        console=console,
+        # 交互序列：/tools -> 第 1 轮提问 -> 审批输入 n -> 第 2 轮提问 -> 审批输入 y -> /exit
+        input_func=_make_input_sequence(
+            ["/tools", "Update first", "n", "Update second", "y", "/exit"]
+        ),
+    )
+    permission_manager.approval_handler = tui.prompt_for_approval
+
+    exit_code = tui.run()
+    output = buffer.getvalue()
+
+    assert exit_code == 0
+    assert "sensitive" in output
+    assert "Approval Required" in output
+    assert "Tool Result (Error)" in output
+    assert "Cancelled first." in output
+    assert "Tool Result (OK)" in output
+    assert "Updated second." in output
+    assert executed_targets == ["second.txt"]

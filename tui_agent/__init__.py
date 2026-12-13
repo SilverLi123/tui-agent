@@ -18,6 +18,13 @@ from tui_agent.llm import (
     LLMTimeoutError,
     ToolCall,
 )
+from tui_agent.permissions import (
+    ApprovalDecision,
+    ApprovalHandler,
+    ApprovalRequest,
+    PermissionLevel,
+    PermissionManager,
+)
 from tui_agent.readonly_tools import register_readonly_tools
 from tui_agent.tools import (
     ToolDefinition,
@@ -34,6 +41,9 @@ __all__ = [
     "Agent",
     "AgentError",
     "AgentMaxIterationsError",
+    "ApprovalDecision",
+    "ApprovalHandler",
+    "ApprovalRequest",
     "ChatTUI",
     "ConfigError",
     "Conversation",
@@ -46,6 +56,8 @@ __all__ = [
     "LLMResponse",
     "LLMResponseError",
     "LLMTimeoutError",
+    "PermissionLevel",
+    "PermissionManager",
     "ToolCall",
     "ToolDefinition",
     "ToolError",

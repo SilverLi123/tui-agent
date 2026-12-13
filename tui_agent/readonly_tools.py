@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Any
 
+from tui_agent.permissions import PermissionLevel
 from tui_agent.tools import ToolRegistry
 from tui_agent.workspace import Workspace, WorkspaceError
 
@@ -224,6 +225,7 @@ def register_readonly_tools(registry: ToolRegistry, workspace: Workspace) -> Non
         description="List non-sensitive files and subdirectories inside the workspace.",
         parameters=LIST_FILES_SCHEMA,
         func=list_files,
+        permission=PermissionLevel.READ_ONLY,
     )
     registry.register(
         name="read_file",
@@ -232,4 +234,5 @@ def register_readonly_tools(registry: ToolRegistry, workspace: Workspace) -> Non
         ),
         parameters=READ_FILE_SCHEMA,
         func=read_file,
+        permission=PermissionLevel.READ_ONLY,
     )

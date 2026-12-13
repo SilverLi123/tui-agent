@@ -7,6 +7,7 @@ import json
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
+from rich.status import Status
 from rich.table import Table
 from rich.text import Text
 
@@ -14,6 +15,7 @@ from tui_agent.agent import Agent, AgentError, DEFAULT_MAX_TOOL_ROUNDS
 from tui_agent.config import ConfigError, load_config
 from tui_agent.conversation import Conversation, DEFAULT_SYSTEM_PROMPT
 from tui_agent.llm import LLMClient, LLMError, ToolCall
+from tui_agent.permissions import ApprovalRequest, PermissionManager
 from tui_agent.readonly_tools import register_readonly_tools
 from tui_agent.tools import ToolRegistry, ToolResult
 from tui_agent.workspace import Workspace, WorkspaceError
@@ -25,6 +27,7 @@ COMMANDS: dict[str, str] = {
     "/exit": "Exit the TUI chat session.",
 }
 USER_PROMPT = "[bold cyan]You >[/bold cyan] "
+APPROVAL_PROMPT = "[bold yellow]Approve this action? [y/N] >[/bold yellow] "
 TOOL_RESULT_PREVIEW_CHARS = 200
 
 
@@ -67,6 +70,7 @@ class ChatTUI:
         self.console = console if console is not None else Console()
         # 允许在测试中注入自定义输入函数，无需依赖真实终端交互
         self._input_func = input_func if input_func is not None else self.console.input
+        self._active_status: Status | None = None
         self.agent = Agent(
             self.client,
             self.registry,
@@ -130,12 +134,54 @@ class ChatTUI:
             header_style="bold magenta",
         )
         table.add_column("Tool", style="cyan", no_wrap=True)
+        table.add_column("Permission", style="yellow", no_wrap=True)
         table.add_column("Description")
         for name in names:
             definition = self.registry.get(name)
             if definition is not None:
-                table.add_row(definition.name, definition.description)
+                table.add_row(
+                    definition.name,
+                    definition.permission.value,
+                    definition.description,
+                )
         self.console.print(table)
+
+    def prompt_for_approval(self, request: ApprovalRequest) -> bool:
+        """Pause spinner, display sensitive tool details, and ask user for [y/N] approval."""
+        args_text = json.dumps(request.arguments, ensure_ascii=False, indent=2)
+        lines = [
+            f"Tool: {request.tool_name}",
+            f"Permission: {request.permission.value}",
+        ]
+        if request.reason:
+            lines.append(f"Description: {request.reason}")
+        lines.append(f"Arguments:\n{args_text}")
+        if request.preview:
+            lines.append(f"Preview:\n{request.preview}")
+
+        panel = Panel(
+            Text("\n".join(lines)),
+            title="[bold yellow]Approval Required[/bold yellow]",
+            title_align="left",
+            border_style="yellow",
+        )
+
+        # 暂停 Thinking 动画避免与终端输入光标冲突，审批结束后再恢复
+        active_status = self._active_status
+        if active_status is not None:
+            active_status.stop()
+
+        try:
+            self.console.print(panel)
+            try:
+                answer = self._input_func(APPROVAL_PROMPT)
+            except (KeyboardInterrupt, EOFError):
+                self.console.print()
+                return False
+            return answer.strip().lower() in ("y", "yes")
+        finally:
+            if active_status is not None:
+                active_status.start()
 
     def render_tool_call(self, tool_call: ToolCall) -> None:
         """Render an outgoing tool invocation transparently in a cyan panel."""
@@ -226,11 +272,13 @@ class ChatTUI:
 
     def handle_user_message(self, user_input: str) -> None:
         """Run one user turn through Agent Loop and render tool events and reply."""
+        status = self.console.status(
+            "[bold cyan]Thinking...[/bold cyan]",
+            spinner="dots",
+        )
         try:
-            with self.console.status(
-                "[bold cyan]Thinking...[/bold cyan]",
-                spinner="dots",
-            ):
+            with status:
+                self._active_status = status
                 reply = self.agent.run(user_input)
         except KeyboardInterrupt:
             self.console.print()
@@ -241,6 +289,8 @@ class ChatTUI:
         except (LLMError, AgentError) as exc:
             self.render_error(str(exc))
             return
+        finally:
+            self._active_status = None
 
         self.render_assistant_reply(reply)
 
@@ -338,7 +388,8 @@ def main(
         active_console.print(panel)
         return 1
 
-    registry = ToolRegistry()
+    permission_manager = PermissionManager()
+    registry = ToolRegistry(permission_manager=permission_manager)
     register_readonly_tools(registry, workspace)
     client = LLMClient(config)
     conversation = Conversation(system_prompt=args.system)
@@ -362,4 +413,5 @@ def main(
         active_console.print(panel)
         return 1
 
+    permission_manager.approval_handler = tui.prompt_for_approval
     return tui.run()

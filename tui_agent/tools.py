@@ -11,6 +11,11 @@ from typing import Any
 from jsonschema import Draft7Validator, SchemaError
 
 from tui_agent.llm import ToolCall
+from tui_agent.permissions import (
+    ApprovalRequest,
+    PermissionLevel,
+    PermissionManager,
+)
 
 # 遵循 OpenAI 工具命名约定：1-64 位字母、数字、下划线或连字符
 TOOL_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
@@ -32,6 +37,7 @@ class ToolDefinition:
     description: str
     parameters: dict[str, Any]
     func: Callable[..., Any]
+    permission: PermissionLevel = PermissionLevel.READ_ONLY
 
     def to_openai_tool(self) -> dict[str, Any]:
         """Export an OpenAI Chat Completions tool schema dict."""
@@ -129,9 +135,16 @@ def _format_validation_errors(
 class ToolRegistry:
     """Whitelist registry that stores, validates, and executes registered Python functions."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        permission_manager: PermissionManager | None = None,
+    ) -> None:
         self._tools: dict[str, ToolDefinition] = {}
         self._validators: dict[str, Draft7Validator] = {}
+        # 默认使用无审批处理器的 PermissionManager（对 SENSITIVE 工具默认拒绝）
+        self.permission_manager = (
+            permission_manager if permission_manager is not None else PermissionManager()
+        )
 
     def register(
         self,
@@ -139,6 +152,8 @@ class ToolRegistry:
         description: str,
         parameters: Mapping[str, Any],
         func: Callable[..., Any],
+        *,
+        permission: PermissionLevel = PermissionLevel.READ_ONLY,
     ) -> ToolDefinition:
         """Register a Python callable with its OpenAI-compatible JSON Schema."""
         valid_name = _validate_tool_name(name)
@@ -148,6 +163,11 @@ class ToolRegistry:
         if not isinstance(description, str) or not description.strip():
             raise ToolRegistrationError(
                 f"Description for tool {valid_name!r} must be a non-empty string."
+            )
+
+        if not isinstance(permission, PermissionLevel):
+            raise ToolRegistrationError(
+                f"Permission for tool {valid_name!r} must be a PermissionLevel."
             )
 
         if not callable(func):
@@ -167,6 +187,7 @@ class ToolRegistry:
             description=description.strip(),
             parameters=schema,
             func=func,
+            permission=permission,
         )
         self._tools[valid_name] = definition
         self._validators[valid_name] = Draft7Validator(schema)
@@ -239,6 +260,23 @@ class ToolRegistry:
                 tool_name=definition.name,
                 success=False,
                 error=f"Argument binding failed for tool {definition.name!r}: {exc}",
+            )
+
+        # 第三道防线：参数全部合法后执行权限检查，敏感工具必须经人工审批通过才可执行
+        decision = self.permission_manager.check(
+            ApprovalRequest(
+                tool_name=definition.name,
+                arguments=copy.deepcopy(tool_call.arguments),
+                permission=definition.permission,
+                reason=definition.description,
+            )
+        )
+        if not decision.approved:
+            return ToolResult(
+                tool_call_id=tool_call.id,
+                tool_name=definition.name,
+                success=False,
+                error=decision.reason or f"Permission denied for tool {definition.name!r}.",
             )
 
         # 仅捕获 Exception（不吞掉 KeyboardInterrupt / SystemExit）
