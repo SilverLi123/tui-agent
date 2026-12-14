@@ -9,6 +9,7 @@ import httpx
 import pytest
 from rich.console import Console
 
+from tui_agent.command_tools import register_command_tools
 from tui_agent.config import APIConfig, ConfigError
 from tui_agent.conversation import Conversation
 from tui_agent.llm import LLMClient
@@ -503,7 +504,13 @@ def test_main_handles_workspace_and_max_tool_rounds_args(
 
     assert exit_code == 0
     assert captured["workspace"] == tmp_path.resolve()
-    assert captured["tools"] == ["list_files", "read_file", "write_file", "edit_file"]
+    assert captured["tools"] == [
+        "list_files",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "run_command",
+    ]
     assert captured["max_tool_rounds"] == 3
 
 
@@ -672,3 +679,77 @@ def test_tui_edit_file_shows_diff_preview_and_writes_only_after_approval(
     assert "+Hello TUI Agent" in output
     assert "Updated greeting.txt as requested." in output
     assert target.read_text(encoding="utf-8") == "Hello TUI Agent\n"
+
+
+def test_tui_run_command_shows_preview_and_executes_after_approval(
+    tmp_path: Path,
+) -> None:
+    workspace = Workspace(tmp_path)
+    permission_manager = PermissionManager()
+    registry = ToolRegistry(permission_manager=permission_manager)
+    register_command_tools(registry, workspace)
+
+    call_index = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal call_index
+        call_index += 1
+        if call_index == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call_cmd_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "run_command",
+                                            "arguments": json.dumps({"command": "echo hello-cmd"}),
+                                        },
+                                    }
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "Command printed hello-cmd.",
+                        }
+                    }
+                ]
+            },
+        )
+
+    console, buffer = _make_console()
+    tui = ChatTUI(
+        _make_mock_client(handler),
+        Conversation(system_prompt=None),
+        registry=registry,
+        workspace=workspace,
+        console=console,
+        input_func=_make_input_sequence(["Run echo", "y", "/exit"]),
+    )
+    permission_manager.approval_handler = tui.prompt_for_approval
+
+    exit_code = tui.run()
+    output = buffer.getvalue()
+
+    assert exit_code == 0
+    assert "Approval Required" in output
+    assert "Preview:" in output
+    assert "Command: echo hello-cmd" in output
+    assert "Tool Result (OK)" in output
+    assert "Command printed hello-cmd." in output

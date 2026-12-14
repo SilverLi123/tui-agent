@@ -12,6 +12,7 @@ from rich.table import Table
 from rich.text import Text
 
 from tui_agent.agent import Agent, AgentError, DEFAULT_MAX_TOOL_ROUNDS
+from tui_agent.command_tools import register_command_tools
 from tui_agent.config import ConfigError, load_config
 from tui_agent.conversation import Conversation, DEFAULT_SYSTEM_PROMPT
 from tui_agent.llm import LLMClient, LLMError, ToolCall
@@ -180,11 +181,18 @@ class ChatTUI:
 
         body_parts: list[Text] = []
         if request.preview:
+            is_diff = request.preview.startswith(("--- ", "+++ ", "@@ ")) or (
+                request.tool_name in ("write_file", "edit_file")
+            )
             if "path" in request.arguments:
                 header_lines.append(f"Path: {request.arguments['path']}")
             body_parts.append(Text("\n".join(header_lines)))
-            body_parts.append(Text("\nDiff Preview:", style="bold"))
-            body_parts.append(_render_diff_text(request.preview))
+            if is_diff:
+                body_parts.append(Text("\nDiff Preview:", style="bold"))
+                body_parts.append(_render_diff_text(request.preview))
+            else:
+                body_parts.append(Text("\nPreview:", style="bold"))
+                body_parts.append(Text(request.preview))
         else:
             args_text = json.dumps(request.arguments, ensure_ascii=False, indent=2)
             header_lines.append(f"Arguments:\n{args_text}")
@@ -423,6 +431,7 @@ def main(
     registry = ToolRegistry(permission_manager=permission_manager)
     register_readonly_tools(registry, workspace)
     register_write_tools(registry, workspace)
+    register_command_tools(registry, workspace)
     client = LLMClient(config)
     conversation = Conversation(system_prompt=args.system)
 

@@ -6,6 +6,7 @@ from tui_agent.agent import (
     AgentMaxIterationsError,
     DEFAULT_MAX_TOOL_ROUNDS,
 )
+from tui_agent.command_tools import register_command_tools, run_workspace_command
 from tui_agent.config import APIConfig, ConfigError, load_config, mask_api_key
 from tui_agent.conversation import Conversation, DEFAULT_SYSTEM_PROMPT
 from tui_agent.llm import (
@@ -70,6 +71,8 @@ __all__ = [
     "build_unified_diff",
     "load_config",
     "mask_api_key",
+    "register_command_tools",
     "register_readonly_tools",
     "register_write_tools",
+    "run_workspace_command",
 ]
