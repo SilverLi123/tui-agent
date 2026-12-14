@@ -14,6 +14,12 @@ from rich.text import Text
 from tui_agent.agent import Agent, AgentError, DEFAULT_MAX_TOOL_ROUNDS
 from tui_agent.command_tools import register_command_tools
 from tui_agent.config import ConfigError, load_config
+from tui_agent.context import (
+    CompressionResult,
+    ContextCompressor,
+    DEFAULT_MAX_CONTEXT_TOKENS,
+    estimate_messages_tokens,
+)
 from tui_agent.conversation import Conversation, DEFAULT_SYSTEM_PROMPT
 from tui_agent.llm import LLMClient, LLMError, ToolCall
 from tui_agent.permissions import ApprovalRequest, PermissionManager
@@ -25,6 +31,8 @@ from tui_agent.write_tools import register_write_tools
 COMMANDS: dict[str, str] = {
     "/help": "Show available commands.",
     "/tools": "List registered tools available to the agent.",
+    "/context": "Show current context token estimate and compression settings.",
+    "/compact": "Compress older conversation turns into a summary.",
     "/clear": "Clear conversation history (keeps system prompt).",
     "/exit": "Exit the TUI chat session.",
 }
@@ -82,6 +90,7 @@ class ChatTUI:
         registry: ToolRegistry | None = None,
         workspace: Workspace | None = None,
         max_tool_rounds: int = DEFAULT_MAX_TOOL_ROUNDS,
+        compressor: ContextCompressor | None = None,
         console: Console | None = None,
         input_func: Callable[[str], str] | None = None,
     ) -> None:
@@ -91,6 +100,7 @@ class ChatTUI:
         )
         self.registry = registry if registry is not None else ToolRegistry()
         self.workspace = workspace
+        self.compressor = compressor
         self.console = console if console is not None else Console()
         # 允许在测试中注入自定义输入函数，无需依赖真实终端交互
         self._input_func = input_func if input_func is not None else self.console.input
@@ -100,8 +110,10 @@ class ChatTUI:
             self.registry,
             self.conversation,
             max_tool_rounds=max_tool_rounds,
+            compressor=self.compressor,
             on_tool_call=self.render_tool_call,
             on_tool_result=self.render_tool_result,
+            on_context_compressed=self.render_context_compressed,
         )
 
     def render_welcome(self) -> None:
@@ -121,7 +133,7 @@ class ChatTUI:
             [
                 f"Tools: {tools_summary}",
                 f"System Prompt: {system_status}",
-                "Commands: /help, /tools, /clear, /exit (or press Ctrl+D to quit)",
+                "Commands: /help, /tools, /context, /compact, /clear, /exit (or Ctrl+D)",
             ]
         )
         panel = Panel(
@@ -251,6 +263,63 @@ class ChatTUI:
         )
         self.console.print(panel)
 
+    def render_context_compressed(self, result: CompressionResult) -> None:
+        """Render a transparent notice when earlier conversation turns are compressed."""
+        mode = " (fallback summary)" if result.used_fallback else ""
+        self.render_notice(
+            f"Context compressed{mode}: folded {result.compressed_turns} earlier turn(s) "
+            f"(~{result.tokens_before} -> ~{result.tokens_after} tokens)."
+        )
+
+    def render_context_stats(self) -> None:
+        """Display current conversation turn count, estimated tokens, and compression config."""
+        estimated = estimate_messages_tokens(self.conversation.messages)
+        if self.compressor is not None:
+            auto_info = (
+                f"enabled (threshold: {self.compressor.max_tokens} tokens, "
+                f"keep recent {self.compressor.keep_recent_turns} turn(s))"
+            )
+        else:
+            auto_info = "disabled"
+
+        lines = [
+            f"Active turns: {self.conversation.turn_count}",
+            f"Earlier summary: {'yes' if self.conversation.summary else 'no'}",
+            f"Estimated tokens: ~{estimated}",
+            f"Auto-compression: {auto_info}",
+        ]
+        panel = Panel(
+            Text("\n".join(lines)),
+            title="[bold blue]Context Status[/bold blue]",
+            title_align="left",
+            border_style="blue",
+        )
+        self.console.print(panel)
+
+    def handle_compact_command(self) -> None:
+        """Manually compress older conversation turns into a summary."""
+        active_compressor = (
+            self.compressor if self.compressor is not None else ContextCompressor()
+        )
+        try:
+            with self.console.status(
+                "[bold cyan]Compacting context...[/bold cyan]",
+                spinner="dots",
+            ):
+                result = active_compressor.compress(self.conversation, self.client)
+        except KeyboardInterrupt:
+            self.console.print()
+            self.render_notice("Context compaction cancelled.")
+            return
+
+        if result.compressed:
+            self.render_context_compressed(result)
+        else:
+            self.render_notice(
+                f"Nothing to compact (turns: {self.conversation.turn_count}, "
+                f"keeping recent {active_compressor.keep_recent_turns})."
+            )
+
     def render_assistant_reply(self, reply: str) -> None:
         """Render the assistant reply inside a distinct green Markdown panel."""
         body: Markdown | Text = (
@@ -289,6 +358,14 @@ class ChatTUI:
 
         if command == "/tools":
             self.render_tools()
+            return True
+
+        if command == "/context":
+            self.render_context_stats()
+            return True
+
+        if command == "/compact":
+            self.handle_compact_command()
             return True
 
         if command == "/clear":
@@ -391,6 +468,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
             f"Defaults to {DEFAULT_MAX_TOOL_ROUNDS}."
         ),
     )
+    parser.add_argument(
+        "--max-context-tokens",
+        type=int,
+        default=DEFAULT_MAX_CONTEXT_TOKENS,
+        help=(
+            f"Estimated token threshold for automatic context compression. "
+            f"Defaults to {DEFAULT_MAX_CONTEXT_TOKENS}."
+        ),
+    )
     return parser
 
 
@@ -436,12 +522,14 @@ def main(
     conversation = Conversation(system_prompt=args.system)
 
     try:
+        compressor = ContextCompressor(max_tokens=args.max_context_tokens)
         tui = ChatTUI(
             client,
             conversation,
             registry=registry,
             workspace=workspace,
             max_tool_rounds=args.max_tool_rounds,
+            compressor=compressor,
             console=active_console,
         )
     except ValueError as exc:

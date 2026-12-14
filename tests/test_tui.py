@@ -11,6 +11,7 @@ from rich.console import Console
 
 from tui_agent.command_tools import register_command_tools
 from tui_agent.config import APIConfig, ConfigError
+from tui_agent.context import ContextCompressor
 from tui_agent.conversation import Conversation
 from tui_agent.llm import LLMClient
 from tui_agent.permissions import PermissionLevel, PermissionManager
@@ -753,3 +754,44 @@ def test_tui_run_command_shows_preview_and_executes_after_approval(
     assert "Command: echo hello-cmd" in output
     assert "Tool Result (OK)" in output
     assert "Command printed hello-cmd." in output
+
+
+def test_tui_context_and_compact_commands() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "- Earlier: user tested Q1 and Q2.",
+                        }
+                    }
+                ]
+            },
+        )
+
+    conv = Conversation(system_prompt="Be concise.")
+    conv.add_turn("Q1", "A1")
+    conv.add_turn("Q2", "A2")
+    conv.add_turn("Q3", "A3")
+
+    console, buffer = _make_console()
+    tui = ChatTUI(
+        _make_mock_client(handler),
+        conv,
+        compressor=ContextCompressor(max_tokens=5000, keep_recent_turns=1),
+        console=console,
+        input_func=_make_input_sequence(["/context", "/compact", "/compact", "/context", "/exit"]),
+    )
+
+    exit_code = tui.run()
+    output = buffer.getvalue()
+
+    assert exit_code == 0
+    assert "Context Status" in output
+    assert "Context compressed: folded 2 earlier turn(s)" in output
+    assert "Nothing to compact" in output
+    assert "Earlier summary: yes" in output
+    assert conv.turn_count == 1

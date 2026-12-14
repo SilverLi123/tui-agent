@@ -8,6 +8,14 @@ from tui_agent.agent import (
 )
 from tui_agent.command_tools import register_command_tools, run_workspace_command
 from tui_agent.config import APIConfig, ConfigError, load_config, mask_api_key
+from tui_agent.context import (
+    CompressionResult,
+    ContextCompressor,
+    DEFAULT_KEEP_RECENT_TURNS,
+    DEFAULT_MAX_CONTEXT_TOKENS,
+    estimate_messages_tokens,
+    estimate_text_tokens,
+)
 from tui_agent.conversation import Conversation, DEFAULT_SYSTEM_PROMPT
 from tui_agent.llm import (
     LLMAuthError,
@@ -47,8 +55,12 @@ __all__ = [
     "ApprovalHandler",
     "ApprovalRequest",
     "ChatTUI",
+    "CompressionResult",
     "ConfigError",
+    "ContextCompressor",
     "Conversation",
+    "DEFAULT_KEEP_RECENT_TURNS",
+    "DEFAULT_MAX_CONTEXT_TOKENS",
     "DEFAULT_MAX_TOOL_ROUNDS",
     "DEFAULT_SYSTEM_PROMPT",
     "LLMAuthError",
@@ -69,6 +81,8 @@ __all__ = [
     "Workspace",
     "WorkspaceError",
     "build_unified_diff",
+    "estimate_messages_tokens",
+    "estimate_text_tokens",
     "load_config",
     "mask_api_key",
     "register_command_tools",
