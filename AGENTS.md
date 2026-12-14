@@ -97,5 +97,28 @@ Agent Loop、工具调用、上下文管理、权限控制等核心原理。
 
 ## 运行与测试
 
-项目尚处于初始化阶段。
-运行入口和测试命令确定后，由用户补充本节。
+### 安装依赖（可编辑模式）
+
+```bash
+.venv/bin/pip install -e ".[dev]"
+```
+
+### 运行入口
+
+```bash
+# 方式一：命令行入口（默认以当前目录为工作区）
+.venv/bin/tui-agent
+
+# 方式二：模块方式启动并指定参数
+.venv/bin/python -m tui_agent --workspace . --max-tool-rounds 5 --max-context-tokens 6000
+```
+
+### 运行离线单元测试
+
+```bash
+# 标准运行
+.venv/bin/pytest -v
+
+# 若当前环境加载了外部 ROS2 等 pytest 插件，建议禁用外部插件自动加载
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/pytest -v
+```

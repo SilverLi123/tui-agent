@@ -24,16 +24,14 @@ TUI Agent 是一个基于 Python 构建的轻量级终端 AI Agent，
 
 ## Features
 
-以下功能正在逐步开发：
-
-- **Terminal UI** — 简洁直观的终端交互体验。
-- **Model Agnostic** — 支持 OpenAI 兼容的大模型 API。
-- **Agent Loop** — 自主推理、工具调用与多轮任务执行。
-- **Tool System** — 文件读取、文件修改及终端命令执行。
-- **Workspace Isolation** — 工作目录限制与路径安全检查。
-- **Human-in-the-Loop** — 危险操作审批与人工权限控制。
-- **Diff Preview** — 透明展示文件修改内容。
-- **Context Management** — 多轮上下文管理与自动压缩。
+- **Terminal UI** — 基于 Rich 的终端交互界面，清晰区分用户输入、工具调用、Diff 预览、模型回复与错误信息。
+- **Model Agnostic** — 支持任意 OpenAI 兼容 Chat Completions API（如 OpenAI、DeepSeek、Ollama 等）。
+- **Agent Loop & Function Calling** — 结构化 `tool_calls` 协议解析、白名单 `ToolRegistry` 与多轮工具调用循环。
+- **Tool System** — 内置只读工具（`list_files`、`read_file`）、文件编辑工具（`write_file`、`edit_file`）及受控命令执行工具（`run_command`）。
+- **Workspace Isolation** — 严格限制在工作目录内，防御路径穿越、符号链接逃逸，并默认拦截 `.env`、`*.key`、`.git/` 等敏感路径。
+- **Human-in-the-Loop** — 敏感工具默认拒绝，执行前在终端暂停并请求 `[y/N]` 人工确认。
+- **Diff Preview** — 文件写入或编辑前在审批面板中展示彩色 unified diff，经确认后才落盘。
+- **Context Management** — 模型无关的 token 估算、滑动窗口与自动/手动摘要压缩（`/context`、`/compact`）。
 
 ## Architecture
 
@@ -50,8 +48,6 @@ flowchart TD
 
 ## Quick Start
 
-> The project is currently under active development.
-
 ### Prerequisites
 
 - Python 3.10+
@@ -59,26 +55,87 @@ flowchart TD
 - Linux / WSL
 - An OpenAI-compatible API
 
-### Clone
+### Installation
 
 ```bash
 git clone https://github.com/SilverLi123/tui-agent.git
 cd tui-agent
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
 ```
 
-Installation, configuration and usage instructions
-will be available after the initial release.
+### Configuration
+
+Copy `.env.example` to `.env` and fill in your credentials (`.env` is ignored by Git):
+
+```bash
+cp .env.example .env
+```
+
+```env
+BASE_URL=https://api.openai.com/v1
+API_KEY=your-api-key-here
+MODEL=gpt-4o-mini
+```
+
+Environment variables override `.env` values when both are set.
+
+### Usage
+
+```bash
+# Start interactive TUI in the current directory
+.venv/bin/tui-agent
+
+# Or run as a Python module with custom options
+.venv/bin/python -m tui_agent \
+  --workspace /path/to/project \
+  --max-tool-rounds 5 \
+  --max-context-tokens 6000 \
+  --system "You are a concise Python coding assistant."
+```
+
+Built-in slash commands:
+- `/help` — Show available commands
+- `/tools` — List registered tools and their permission levels
+- `/context` — Show active turn count, estimated tokens, and compression config
+- `/compact` — Manually summarize older conversation turns
+- `/clear` — Clear conversation history and summary (keeps system prompt)
+- `/exit` — Exit the session (or press `Ctrl+D`)
+
+### Running Tests
+
+All 193 unit tests run completely offline without real network calls or API quota:
+
+```bash
+.venv/bin/pytest -v
+# If your shell sources external Python plugins (e.g., ROS2), disable plugin autoload:
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/pytest -v
+```
+
+## Architecture Docs
+
+Detailed module-by-module design notes and Mermaid diagrams are available under [`docs/architecture/`](docs/architecture/):
+
+- [Unit 1: API Configuration & Security Validation](docs/architecture/unit1-config.md)
+- [Unit 2: OpenAI-Compatible LLM Client](docs/architecture/unit2-llm-client.md)
+- [Unit 3: Multi-Turn Conversation & Rich TUI](docs/architecture/unit3-conversation.md)
+- [Unit 4: Function Calling, Tool Registry & Agent Loop](docs/architecture/unit4-function-calling.md)
+- [Unit 5: Workspace Isolation, Read-Only Tools & TUI Integration](docs/architecture/unit5-workspace-and-tui.md)
+- [Unit 6: Permission Control & Human-in-the-Loop Approval](docs/architecture/unit6-permissions.md)
+- [Unit 7–8: File Editing (Diff Preview) & Controlled Shell Execution](docs/architecture/unit7-8-write-and-command.md)
+- [Unit 9: Context Management & Compression](docs/architecture/unit9-context-compression.md)
 
 ## Roadmap
 
-- [ ] Model configuration and API integration
-- [ ] Terminal UI and conversation management
-- [ ] Agent Loop and tool calling
-- [ ] Workspace isolation and permission system
-- [ ] File editing and diff preview
-- [ ] Context compression
-- [ ] Testing and documentation
-- [ ] First release
+- [x] Model configuration and API integration
+- [x] Terminal UI and conversation management
+- [x] Agent Loop and tool calling
+- [x] Workspace isolation and permission system
+- [x] File editing and diff preview
+- [x] Controlled shell command execution
+- [x] Context compression
+- [x] Testing and documentation
+- [ ] First release (`v0.1.0`)
 
 ## Design Principles
 
